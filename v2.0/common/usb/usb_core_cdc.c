@@ -25,6 +25,8 @@ static uint8_t cdc_rx_buf[CDC_DATA_MAX_PACKET_SIZE]; // CDC ->app
 static uint8_t cdc_tx_buf[APP_RX_DATA_SIZE];
 static uint32_t cdc_tx_buf_len = 0;
 
+static volatile bool ep_tx = false;
+
 static uint32_t tx_push_ptr = 0; // app -> CDC
 static uint32_t tx_pop_ptr = 0;	 // app -> CDC
 
@@ -168,6 +170,7 @@ int usbd_cdc_push_data(const uint8_t *data, uint32_t size)
 
 void EP1_IN_Callback(void)
 {
+	ep_tx = false;
 	if(cdc_tx_state == USB_CDC_BUSY)
 	{
 		if(cdc_tx_buf_len == 0)
@@ -195,7 +198,7 @@ void EP1_IN_Callback(void)
 				cdc_tx_buf_len = 0;
 				if(tx_size == CDC_DATA_IN_PACKET_SIZE) cdc_tx_state = USB_CDC_ZLP;
 			}
-
+			ep_tx = true;
 			UserToPMABufferCopy(&cdc_tx_buf[tx_ptr], ENDP1_TXADDR, tx_size); // prepare the available data buffer to be sent on IN endpoint
 			SetEPTxCount(ENDP1, tx_size);
 			SetEPTxValid(ENDP1);
@@ -205,6 +208,7 @@ void EP1_IN_Callback(void)
 
 	if(cdc_tx_state == USB_CDC_ZLP) // avoid any asynchronous transfer during ZLP
 	{
+		ep_tx = true;
 		SetEPTxCount(ENDP1, 0); // send ZLP to indicate the end of the current transfer
 		SetEPTxValid(ENDP1);
 		cdc_tx_state = USB_CDC_IDLE;
@@ -220,6 +224,7 @@ void EP3_OUT_Callback(void)
 
 static void handle_usb_async_xfer(void)
 {
+	if(ep_tx) return;
 	if(lock_cdc_tx == false && cdc_tx_state == USB_CDC_IDLE)
 	{
 		if(tx_pop_ptr == APP_RX_DATA_SIZE) tx_pop_ptr = 0;
@@ -250,6 +255,7 @@ static void handle_usb_async_xfer(void)
 			cdc_tx_buf_len = 0;
 			cdc_tx_state = tx_size == CDC_DATA_IN_PACKET_SIZE ? USB_CDC_ZLP : USB_CDC_BUSY;
 		}
+		ep_tx = true;
 		UserToPMABufferCopy(&cdc_tx_buf[tx_ptr], ENDP1_TXADDR, tx_size);
 		SetEPTxCount(ENDP1, tx_size);
 		SetEPTxValid(ENDP1);
@@ -258,15 +264,7 @@ static void handle_usb_async_xfer(void)
 
 void SOF_Callback(void)
 {
-	static uint32_t frame_count = 0;
-	if(usb_prop.bDeviceState == CONFIGURED)
-	{
-		if(frame_count++ == CDC_IN_FRAME_INTERVAL)
-		{
-			frame_count = 0;
-			handle_usb_async_xfer();
-		}
-	}
+	if(usb_prop.bDeviceState == CONFIGURED) handle_usb_async_xfer();
 }
 
 void usbd_cdc_lock(void) { lock_cdc_tx = true; }
